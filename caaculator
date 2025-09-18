@@ -1,0 +1,310 @@
+import React, { useMemo, useState } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
+import { Slider } from "@/components/ui/slider";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Info, RefreshCw } from "lucide-react";
+import { motion } from "framer-motion";
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RTooltip, Legend, ResponsiveContainer, LineChart, Line } from "recharts";
+
+// ---------- Helpers ----------
+const fmt0 = (n:number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(isFinite(n)?n:0);
+const fmt2 = (n:number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }).format(isFinite(n)?n:0);
+
+function clamp(n:number, min=-1e13, max=1e13){
+  if(!isFinite(n)) return 0; return Math.min(Math.max(n,min),max);
+}
+
+function NumField({id,label,prefix,suffix,value,onChange,step=1,hint}:{id:string,label:string,prefix?:string,suffix?:string,value:number,onChange:(v:number)=>void,step?:number,hint?:string}){
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-2">
+        <Label htmlFor={id} className="text-xs text-muted-foreground">{label}</Label>
+        {hint && (
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Info className="h-4 w-4 text-muted-foreground" />
+              </TooltipTrigger>
+              <TooltipContent className="max-w-xs text-xs">{hint}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+      </div>
+      <div className="relative">
+        {prefix ? <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">{prefix}</span> : null}
+        <Input id={id} type="number" step={step} value={Number.isFinite(value)?value:0}
+          onChange={(e)=>onChange(clamp(parseFloat(e.target.value)))} className={prefix?"pl-8":""} />
+        {suffix ? <span className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground">{suffix}</span> : null}
+      </div>
+    </div>
+  )
+}
+
+export default function Component(){
+  const [input,setInput] = useState({
+    purchase: 500000,
+    improvements: 20000,
+    depreciation: 80000,
+    salePrice: 1500000,
+    sellingCosts: 50000,
+    fedCG: 15,
+    recapture: 25,
+    applyNIIT: false,
+    niit: 3.8,
+    stateCG: 0,
+    stateRecap: 0,
+    xFees: 2000,
+    annualGrowth: 5,
+    years: 10,
+    r1: 3,
+    r2: 5,
+    r3: 7,
+    r4: 10,
+  });
+  const set = (patch:Partial<typeof input>)=>setInput(p=>({...p,...patch}));
+
+  const calc = useMemo(()=>{
+    const p = input;
+    const adjB = p.purchase + p.improvements - p.depreciation;
+    const totG = p.salePrice - p.sellingCosts - adjB;
+    const recapPart = Math.max(p.depreciation,0);
+    const recapTax = recapPart * (p.recapture/100) + recapPart * (p.stateRecap/100);
+    const cgPart = Math.max(totG - recapPart, 0);
+    const cgTax = cgPart * (p.fedCG/100) + cgPart * (p.stateCG/100);
+    const cgNiit = p.applyNIIT ? (cgPart * (p.niit/100)) : 0;
+    const taxes = Math.max(recapTax + cgTax + cgNiit, 0);
+
+    const netPay = p.salePrice - p.sellingCosts - taxes; // pay-gains reinvestment
+    const re1031 = p.salePrice - p.sellingCosts - p.xFees; // 1031 reinvestment
+
+    const g = p.annualGrowth/100;
+    const fvPay = netPay * Math.pow(1+g, p.years);
+    const fv1031 = re1031 * Math.pow(1+g, p.years);
+    const rrPay = fvPay - p.purchase;
+    const rr1031 = fv1031 - p.purchase;
+    const benefit = rr1031 - rrPay;
+
+    // Deferred-tax reinvestment scenarios
+    const defTax = taxes; // tax not paid today
+    const rates = [p.r1,p.r2,p.r3,p.r4].map(x=>x/100);
+    const years = [10,20,30];
+    const table = years.map(n=>({
+      years: `${n} yrs`,
+      v1: defTax*Math.pow(1+rates[0],n),
+      v2: defTax*Math.pow(1+rates[1],n),
+      v3: defTax*Math.pow(1+rates[2],n),
+      v4: defTax*Math.pow(1+rates[3],n),
+    }));
+
+    return { adjB, totG, recapPart, recapTax, cgPart, cgTax, cgNiit, taxes, netPay, re1031, fvPay, fv1031, rrPay, rr1031, benefit, defTax, table };
+  },[input]);
+
+  const barData = useMemo(()=>[
+    { name: `Future Value (${input.years}y)`, Pay_Gains: calc.fvPay, _1031: calc.fv1031 },
+    { name: "Reinvestment Today", Pay_Gains: calc.netPay, _1031: calc.re1031 },
+  ],[calc.fvPay, calc.fv1031, calc.netPay, calc.re1031, input.years]);
+
+  const lineData = useMemo(()=>{
+    // Smooth line showing total future value over years for both scenarios
+    const years = Array.from({length: input.years+1}, (_,i)=>i);
+    const g = input.annualGrowth/100;
+    return years.map(n=>({
+      year: n,
+      Pay_Gains: calc.netPay*Math.pow(1+g,n),
+      _1031: calc.re1031*Math.pow(1+g,n),
+    }));
+  },[calc.netPay, calc.re1031, input.years, input.annualGrowth]);
+
+  const reset = ()=> setInput({
+    purchase: 500000, improvements: 20000, depreciation: 80000, salePrice: 1500000, sellingCosts: 50000,
+    fedCG: 15, recapture: 25, applyNIIT: false, niit: 3.8, stateCG: 0, stateRecap: 0, xFees: 2000,
+    annualGrowth: 5, years: 10, r1: 3, r2: 5, r3: 7, r4: 10,
+  });
+
+  return (
+    <div className="mx-auto max-w-7xl p-6 space-y-6">
+      <motion.h1 initial={{opacity:0,y:-6}} animate={{opacity:1,y:0}} className="text-2xl font-semibold tracking-tight">
+        1031 Exchange — Graphical Calculator
+      </motion.h1>
+      <p className="text-xs text-muted-foreground max-w-2xl">Interactive GUI comparing <span className="font-medium">Pay Capital Gains</span> vs <span className="font-medium">1031 Exchange</span>, plus growth of <em>deferred tax</em> at variable rates over 10/20/30 years.</p>
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        {/* Inputs */}
+        <Card>
+          <CardHeader className="pb-2 flex items-center justify-between">
+            <CardTitle>Inputs</CardTitle>
+            <Button variant="ghost" size="icon" onClick={reset} title="Reset to defaults"><RefreshCw className="h-4 w-4"/></Button>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <NumField id="purchase" label="Original Purchase Price" prefix="$" value={input.purchase} onChange={(v)=>set({purchase:v})}/>
+            <div className="grid grid-cols-2 gap-4">
+              <NumField id="impr" label="Total Improvements" prefix="$" value={input.improvements} onChange={(v)=>set({improvements:v})}/>
+              <NumField id="depr" label="Total Depreciation" prefix="$" value={input.depreciation} onChange={(v)=>set({depreciation:v})} hint="Cumulative depreciation taken; recapture up to 25%"/>
+            </div>
+            <NumField id="sale" label="Sale Price" prefix="$" value={input.salePrice} onChange={(v)=>set({salePrice:v})}/>
+            <div className="grid grid-cols-2 gap-4">
+              <NumField id="sellc" label="Selling Costs" prefix="$" value={input.sellingCosts} onChange={(v)=>set({sellingCosts:v})}/>
+              <NumField id="xfees" label="Exchange Fees (1031)" prefix="$" value={input.xFees} onChange={(v)=>set({xFees:v})}/>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <NumField id="fed" label="Federal Capital Gains Rate" suffix="%" step={0.1} value={input.fedCG} onChange={(v)=>set({fedCG:v})}/>
+              <NumField id="recap" label="Depreciation Recapture Rate" suffix="%" step={0.1} value={input.recapture} onChange={(v)=>set({recapture:v})}/>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <NumField id="statecg" label="State Cap Gains Rate" suffix="%" step={0.1} value={input.stateCG} onChange={(v)=>set({stateCG:v})}/>
+              <NumField id="staterec" label="State Recapture Rate" suffix="%" step={0.1} value={input.stateRecap} onChange={(v)=>set({stateRecap:v})}/>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <Label className="text-xs text-muted-foreground">Apply NIIT (3.8%)</Label>
+                <Switch checked={input.applyNIIT} onCheckedChange={(b)=>set({applyNIIT:b})}/>
+              </div>
+              <div className="w-40">
+                <NumField id="niit" label="NIIT Rate" suffix="%" step={0.1} value={input.niit} onChange={(v)=>set({niit:v})}/>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div className="space-y-2">
+                <Label className="text-xs text-muted-foreground">Annual Asset Growth</Label>
+                <div className="flex items-center gap-3">
+                  <Slider value={[input.annualGrowth]} step={0.1} min={0} max={12} onValueChange={(v)=>set({annualGrowth:v[0]})}/>
+                  <div className="w-14 text-right text-sm">{input.annualGrowth.toFixed(1)}%</div>
+                </div>
+              </div>
+              <div className="space-y-2">
+                <Label className="text-xs text-muted-foreground">Holding Period (years)</Label>
+                <div className="flex items-center gap-3">
+                  <Slider value={[input.years]} step={1} min={1} max={40} onValueChange={(v)=>set({years:v[0]})}/>
+                  <div className="w-10 text-right text-sm">{input.years}</div>
+                </div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Outputs / Charts */}
+        <div className="xl:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Card className="shadow-sm">
+            <CardHeader className="pb-2"><CardTitle>Key Results</CardTitle></CardHeader>
+            <CardContent className="text-sm space-y-2">
+              <Row k="Adjusted Basis" v={fmt0(calc.adjB)} />
+              <Row k="Total Gain" v={fmt0(calc.totG)} />
+              <div className="h-px bg-border" />
+              <Row k="Total Taxes Owed (if not 1031)" v={fmt0(calc.taxes)} highlight />
+              <Row k="Net Proceeds (Pay Gains)" v={fmt0(calc.netPay)} strong />
+              <Row k="Reinvested (1031)" v={fmt0(calc.re1031)} strong />
+              <div className="h-px bg-border" />
+              <Row k={`Future Value in ${input.years}y (Pay Gains)`} v={fmt0(calc.fvPay)} />
+              <Row k={`Future Value in ${input.years}y (1031)`} v={fmt0(calc.fv1031)} />
+              <Row k={`Benefit of 1031 over ${input.years}y`} v={fmt0(calc.benefit)} highlight />
+            </CardContent>
+          </Card>
+
+          <Card className="shadow-sm">
+            <CardHeader className="pb-2"><CardTitle>Future Value Comparison</CardTitle></CardHeader>
+            <CardContent style={{height:300}}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={barData}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="name" />
+                  <YAxis tickFormatter={(v)=>v/1_000_000+"M"} />
+                  <RTooltip formatter={(v:number)=>fmt0(v)} />
+                  <Legend />
+                  <Bar dataKey="Pay_Gains" name="Pay Gains" />
+                  <Bar dataKey="_1031" name="1031 Exchange" />
+                </BarChart>
+              </ResponsiveContainer>
+            </CardContent>
+          </Card>
+
+          <Card className="lg:col-span-2">
+            <CardHeader className="pb-2"><CardTitle>Trajectory Over Time</CardTitle></CardHeader>
+            <CardContent style={{height:320}}>
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={lineData}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="year" />
+                  <YAxis tickFormatter={(v)=>v/1_000_000+"M"} />
+                  <RTooltip formatter={(v:number)=>fmt0(v)} />
+                  <Legend />
+                  <Line type="monotone" dataKey="Pay_Gains" name="Pay Gains" dot={false} />
+                  <Line type="monotone" dataKey="_1031" name="1031 Exchange" dot={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </CardContent>
+          </Card>
+
+          <Card className="lg:col-span-2">
+            <CardHeader className="pb-2 flex items-center justify-between">
+              <CardTitle>Deferred Tax Reinvestment — Scenario Table</CardTitle>
+              <div className="grid grid-cols-4 gap-2 w-[360px]">
+                <NumField id="r1" label="Rate 1" suffix="%" step={0.1} value={input.r1} onChange={(v)=>set({r1:v})}/>
+                <NumField id="r2" label="Rate 2" suffix="%" step={0.1} value={input.r2} onChange={(v)=>set({r2:v})}/>
+                <NumField id="r3" label="Rate 3" suffix="%" step={0.1} value={input.r3} onChange={(v)=>set({r3:v})}/>
+                <NumField id="r4" label="Rate 4" suffix="%" step={0.1} value={input.r4} onChange={(v)=>set({r4:v})}/>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="text-xs text-muted-foreground">Deferred tax amount (today): <span className="font-semibold">{fmt0(calc.defTax)}</span></div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="bg-muted">
+                      <th className="text-left p-2">Years ↓ / Rate →</th>
+                      <th className="text-right p-2">{input.r1.toFixed(1)}%</th>
+                      <th className="text-right p-2">{input.r2.toFixed(1)}%</th>
+                      <th className="text-right p-2">{input.r3.toFixed(1)}%</th>
+                      <th className="text-right p-2">{input.r4.toFixed(1)}%</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {calc.table.map((row)=> (
+                      <tr key={row.years} className="border-b last:border-0">
+                        <td className="p-2 text-left text-muted-foreground">{row.years}</td>
+                        <td className="p-2 text-right">{fmt0(row.v1)}</td>
+                        <td className="p-2 text-right">{fmt0(row.v2)}</td>
+                        <td className="p-2 text-right">{fmt0(row.v3)}</td>
+                        <td className="p-2 text-right">{fmt0(row.v4)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader className="pb-2"><CardTitle>Notes & Assumptions</CardTitle></CardHeader>
+        <CardContent className="text-xs text-muted-foreground space-y-1">
+          <ul className="list-disc pl-5 space-y-1">
+            <li>Adjusted Basis = Purchase Price + Improvements − Depreciation.</li>
+            <li>Total Gain = Sale Price − Selling Costs − Adjusted Basis.</li>
+            <li>Depreciation recapture taxed at your specified rates; capital gains tax applies to remaining gain. NIIT simplified and applied only to non‑recapture gains when toggled.</li>
+            <li>Future values assume compound growth on reinvested proceeds; cash flows, leverage, and interim taxes are not modeled.</li>
+            <li>Under current law, a step‑up in basis may eliminate deferred gains at death; estate planning not modeled.</li>
+          </ul>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function Row({k,v,highlight=false,strong=false}:{k:string; v:string; highlight?:boolean; strong?:boolean}){
+  return (
+    <div className={`flex items-center justify-between ${highlight?"bg-muted/50 rounded-lg px-3 py-2":""}`}>
+      <div className="text-muted-foreground">{k}</div>
+      <div className={`${strong?"font-semibold":""}`}>{v}</div>
+    </div>
+  );
+}
